@@ -1,88 +1,90 @@
+import { AIAction, AIDifficulty, ActionType, GameState, Player, UnitType } from '../types';
+import { DIFFICULTY_CONFIG, TERRAIN_BONUSES, UNIT_STATS } from '../constants';
+import { applyActionToState, generateAllPossibleActions, getDistance } from './gameEngine';
 
-import { AIAction, GameState, Player, Unit, UnitType } from "../types";
-import { TERRAIN_BONUSES, UNIT_STATS } from "../constants";
-import { applyActionToState, generateAllPossibleActions, getDistance } from "./gameEngine";
-
-// --- Heuristic Constants ---
 const WEIGHTS = {
-  HP: 1.5,
-  UNIT_VALUE: 15,
-  KILL_BONUS: 40, // Huge bonus for reducing enemy action economy
-  DEFENSE_BONUS: 4, // Value terrain significantly
-  THREAT_PENALTY: 20, // Penalty for leaving units in danger
-  MATCHUP_BONUS: 15, // Bonus for Pike vs Cav, etc.
+  HP: 1.7,
+  UNIT_VALUE: 16,
+  DEFENSE_BONUS: 4.5,
+  THREAT_PENALTY: 16,
+  MATCHUP_BONUS: 16,
+  ADVANCE_BONUS: 1.5,
 };
+
+const MAX_COMPUTE_MS = 20;
 
 const getUnitValue = (type: UnitType): number => {
   switch (type) {
-    case UnitType.MAGE: return 25; // Protect at all costs
-    case UnitType.HEAVY_INFANTRY: return 18;
-    case UnitType.CAVALRY: return 20;
-    case UnitType.PIKEMAN: return 16;
-    case UnitType.CROSSBOW: return 16;
-    default: return 10;
+    case UnitType.MAGE:
+      return 25;
+    case UnitType.CAVALRY:
+      return 20;
+    case UnitType.HEAVY_INFANTRY:
+      return 19;
+    case UnitType.CROSSBOW:
+      return 18;
+    case UnitType.PIKEMAN:
+      return 16;
+    case UnitType.ARCHER:
+      return 15;
+    default:
+      return 12;
   }
 };
 
-// --- Advanced State Evaluation ---
-const evaluateState = (state: GameState, aiPlayer: Player): number => {
+const evaluateState = (state: Pick<GameState, 'units' | 'tiles'>, aiPlayer: Player): number => {
   let score = 0;
-  
-  const myUnits = state.units.filter(u => u.owner === aiPlayer);
-  const enemyUnits = state.units.filter(u => u.owner !== aiPlayer);
 
-  // 1. End Game Condition
+  const myUnits = state.units.filter((u) => u.owner === aiPlayer);
+  const enemyUnits = state.units.filter((u) => u.owner !== aiPlayer);
+
   if (myUnits.length === 0) return -100000;
   if (enemyUnits.length === 0) return 100000;
 
-  // 2. Evaluate My Units
-  for (const u of myUnits) {
-    // Material & Health
-    score += (u.hp * WEIGHTS.HP);
-    score += getUnitValue(u.type) * WEIGHTS.UNIT_VALUE;
-    
-    // Terrain Defense
-    const tile = state.tiles[u.position.y][u.position.x];
-    score += TERRAIN_BONUSES[tile.terrain].defense * WEIGHTS.DEFENSE_BONUS;
+  for (let i = 0; i < myUnits.length; i++) {
+    const u = myUnits[i];
+    score += u.hp * WEIGHTS.HP + (u.morale / 100) * 8 + getUnitValue(u.type) * WEIGHTS.UNIT_VALUE;
+    score +=
+      (TERRAIN_BONUSES[state.tiles[u.position.y][u.position.x].terrain].defense +
+        ((u.fortifiedTurns ?? 0) > 0 ? 3 : 0)) *
+      WEIGHTS.DEFENSE_BONUS;
 
-    // --- Threat Analysis ---
-    // Check if this unit is in danger from any enemy
+    let minEnemyDist = 99;
     let threatened = false;
-    for (const enemy of enemyUnits) {
+    for (let j = 0; j < enemyUnits.length; j++) {
+      const enemy = enemyUnits[j];
       const dist = getDistance(u.position, enemy.position);
-      const enemyRange = UNIT_STATS[enemy.type].moveRange + UNIT_STATS[enemy.type].attackRange;
-      
-      if (dist <= enemyRange) {
+      if (dist < minEnemyDist) minEnemyDist = dist;
+
+      const enemyReach = UNIT_STATS[enemy.type].moveRange + UNIT_STATS[enemy.type].attackRange;
+      if (dist <= enemyReach) {
         threatened = true;
-        
-        // Bad Matchup Logic (e.g., My Cav near Enemy Pike)
         if (u.type === UnitType.CAVALRY && enemy.type === UnitType.PIKEMAN) {
           score -= WEIGHTS.MATCHUP_BONUS;
         }
       }
     }
 
+    if (minEnemyDist < 99) {
+      const idealDist = UNIT_STATS[u.type].isRanged ? UNIT_STATS[u.type].attackRange : 1;
+      score -= Math.abs(minEnemyDist - idealDist) * WEIGHTS.ADVANCE_BONUS;
+    }
+
     if (threatened) {
-      // Penalty is higher for fragile high-value units (Mage)
-      score -= (getUnitValue(u.type) / u.hp) * WEIGHTS.THREAT_PENALTY;
+      score -= (getUnitValue(u.type) / Math.max(1, u.hp)) * WEIGHTS.THREAT_PENALTY;
     }
   }
 
-  // 3. Evaluate Enemy Units (Negative Score)
-  for (const u of enemyUnits) {
-    score -= (u.hp * WEIGHTS.HP);
-    score -= getUnitValue(u.type) * WEIGHTS.UNIT_VALUE;
+  for (let i = 0; i < enemyUnits.length; i++) {
+    const u = enemyUnits[i];
+    score -= u.hp * WEIGHTS.HP + (u.morale / 100) * 6 + getUnitValue(u.type) * WEIGHTS.UNIT_VALUE;
 
-    // --- Opportunity Analysis ---
-    // If enemy is threatened by ME (good for me)
-    for (const myUnit of myUnits) {
-      const dist = getDistance(myUnit.position, u.position);
-      const myRange = UNIT_STATS[myUnit.type].moveRange + UNIT_STATS[myUnit.type].attackRange;
-      
-      if (dist <= myRange) {
-        // Good Matchup Logic (e.g., My Pike near Enemy Cav)
-        if (myUnit.type === UnitType.PIKEMAN && u.type === UnitType.CAVALRY) {
-          score += WEIGHTS.MATCHUP_BONUS; 
+    for (let j = 0; j < myUnits.length; j++) {
+      const myUnit = myUnits[j];
+      if (myUnit.type === UnitType.PIKEMAN && u.type === UnitType.CAVALRY) {
+        const myReach = UNIT_STATS[myUnit.type].moveRange + UNIT_STATS[myUnit.type].attackRange;
+        if (getDistance(myUnit.position, u.position) <= myReach) {
+          score += WEIGHTS.MATCHUP_BONUS;
         }
       }
     }
@@ -91,109 +93,138 @@ const evaluateState = (state: GameState, aiPlayer: Player): number => {
   return score;
 };
 
-// --- Minimax ---
+const quickPrioritize = (
+  actions: AIAction[],
+  state: Pick<GameState, 'units' | 'tiles'>,
+  player: Player
+): AIAction[] => {
+  const enemies = state.units.filter((u) => u.owner !== player);
+
+  return actions
+    .map((act) => {
+      let priority = 0;
+      if (act.type === ActionType.ABILITY) {
+        priority = 115;
+      } else if (act.type === ActionType.ATTACK || act.type === ActionType.MOVE_AND_ATTACK) {
+        priority = 80;
+        if (act.attackTargetId) {
+          const target = enemies.find((e) => e.id === act.attackTargetId);
+          if (target) {
+            if (target.hp <= 6 || target.morale <= 30) priority += 60;
+            priority += getUnitValue(target.type);
+          }
+        }
+      } else if (act.type === ActionType.MOVE && act.moveTarget) {
+        const defense =
+          TERRAIN_BONUSES[state.tiles[act.moveTarget.y][act.moveTarget.x].terrain].defense;
+        let minDist = 16;
+        for (let i = 0; i < enemies.length; i++) {
+          const d = getDistance(act.moveTarget, enemies[i].position);
+          if (d < minDist) minDist = d;
+        }
+        priority = 25 - minDist * 2 + defense * 4;
+      }
+      return { act, priority };
+    })
+    .sort((a, b) => b.priority - a.priority)
+    .map((x) => x.act);
+};
 
 const minimax = (
-  state: GameState, 
-  depth: number, 
-  alpha: number, 
-  beta: number, 
-  isMaximizing: boolean
+  state: Pick<GameState, 'units' | 'tiles'>,
+  depth: number,
+  alpha: number,
+  beta: number,
+  isMaximizing: boolean,
+  deadline: number
 ): number => {
-  // Terminal conditions
-  const myCount = state.units.filter(u => u.owner === Player.AI).length;
-  const enemyCount = state.units.filter(u => u.owner === Player.HUMAN).length;
+  if (depth === 0 || performance.now() >= deadline) {
+    return evaluateState(state, Player.AI);
+  }
 
-  if (depth === 0 || myCount === 0 || enemyCount === 0) {
+  let aiCount = 0;
+  let humanCount = 0;
+  for (let i = 0; i < state.units.length; i++) {
+    if (state.units[i].owner === Player.AI) aiCount++;
+    else humanCount++;
+  }
+  if (aiCount === 0 || humanCount === 0) {
     return evaluateState(state, Player.AI);
   }
 
   const currentPlayer = isMaximizing ? Player.AI : Player.HUMAN;
-  const possibleActions = generateAllPossibleActions(state, currentPlayer);
-
-  // Action Sorting for Pruning Efficiency
-  // 1. Kills (Attack low HP)
-  // 2. Attacks (General)
-  // 3. Moves
-  possibleActions.sort((a, b) => {
-     const scoreAction = (act: AIAction, s: GameState) => {
-        if (act.type.includes('ATTACK')) {
-          if (act.attackTargetId) {
-            const target = s.units.find(u => u.id === act.attackTargetId);
-            if (target && target.hp <= 5) return 100; // Prioritize executions
-          }
-          return 50;
-        }
-        return 0;
-     };
-     return scoreAction(b, state) - scoreAction(a, state);
-  });
-  
-  // Limit branching factor based on depth
-  const consideredActions = possibleActions.slice(0, depth === 1 ? 20 : 12);
+  const actions = quickPrioritize(
+    generateAllPossibleActions(state, currentPlayer, new Set(), false),
+    state,
+    currentPlayer
+  ).slice(0, 7);
 
   if (isMaximizing) {
     let maxEval = -Infinity;
-    for (const action of consideredActions) {
-      const nextState = applyActionToState(state, action);
-      const ev = minimax(nextState, depth - 1, alpha, beta, false);
-      maxEval = Math.max(maxEval, ev);
-      alpha = Math.max(alpha, ev);
-      if (beta <= alpha) break;
+    for (let i = 0; i < actions.length; i++) {
+      const nextState = applyActionToState(state, actions[i]);
+      const ev = minimax(nextState, depth - 1, alpha, beta, false, deadline);
+      if (ev > maxEval) maxEval = ev;
+      if (ev > alpha) alpha = ev;
+      if (beta <= alpha || performance.now() >= deadline) break;
     }
     return maxEval;
   } else {
     let minEval = Infinity;
-    for (const action of consideredActions) {
-      const nextState = applyActionToState(state, action);
-      const ev = minimax(nextState, depth - 1, alpha, beta, true);
-      minEval = Math.min(minEval, ev);
-      beta = Math.min(beta, ev);
-      if (beta <= alpha) break;
+    for (let i = 0; i < actions.length; i++) {
+      const nextState = applyActionToState(state, actions[i]);
+      const ev = minimax(nextState, depth - 1, alpha, beta, true, deadline);
+      if (ev < minEval) minEval = ev;
+      if (ev < beta) beta = ev;
+      if (beta <= alpha || performance.now() >= deadline) break;
     }
     return minEval;
   }
 };
 
-export const getBestMoveLocal = async (gameState: GameState): Promise<AIAction> => {
-  const start = performance.now();
-  const possibleActions = generateAllPossibleActions(gameState, Player.AI);
+export const getBestMoveLocal = async (
+  gameState: Pick<GameState, 'units' | 'tiles'>,
+  difficulty: AIDifficulty = 'normal',
+  excludeUnitIds: Set<string> = new Set()
+): Promise<AIAction> => {
+  await new Promise((resolve) => setTimeout(resolve, 16));
 
-  if (possibleActions.length === 0) {
-    return { unitId: 'none', type: 'WAIT' as any, description: 'Pass' };
+  const allowAbilities = difficulty !== 'easy';
+  const allActions = generateAllPossibleActions(
+    gameState,
+    Player.AI,
+    excludeUnitIds,
+    allowAbilities
+  );
+  if (allActions.length === 0) {
+    return { unitId: 'none', type: ActionType.WAIT, description: 'Bekle' };
   }
 
-  let bestAction = possibleActions[0];
-  let bestValue = -Infinity;
-  
-  // Pre-sort root actions
-  possibleActions.sort((a, b) => {
-     if (a.type.includes('ATTACK') && !b.type.includes('ATTACK')) return -1;
-     return 0;
-  });
+  const config = DIFFICULTY_CONFIG[difficulty];
+  const prioritized = quickPrioritize(allActions, gameState, Player.AI);
+  const rootPool = prioritized.slice(0, difficulty === 'hard' ? 18 : 14);
+  const searchDepth = difficulty === 'easy' ? 0 : 1;
+  const deadline = performance.now() + MAX_COMPUTE_MS;
 
-  // Adaptive Depth:
-  // Early game (many units) -> Depth 1 or 2 (Speed)
-  // Late game (few units) -> Depth 3 (Precision)
-  const totalUnits = gameState.units.length;
-  let depth = 2;
-  if (totalUnits <= 6) depth = 3; 
-  if (totalUnits > 14) depth = 1;
+  const evaluated: { action: AIAction; score: number }[] = [];
 
-  console.log(`AI Thinking... Depth: ${depth} | Units: ${totalUnits}`);
-
-  for (const action of possibleActions) {
+  for (let i = 0; i < rootPool.length; i++) {
+    const action = rootPool[i];
     const nextState = applyActionToState(gameState, action);
-    const boardValue = minimax(nextState, depth, -Infinity, Infinity, false);
-    
-    if (boardValue > bestValue) {
-      bestValue = boardValue;
-      bestAction = action;
-    }
+    const boardValue =
+      searchDepth === 0 || performance.now() >= deadline
+        ? evaluateState(nextState, Player.AI)
+        : minimax(nextState, searchDepth, -Infinity, Infinity, false, deadline);
+    evaluated.push({ action, score: boardValue });
   }
-  
-  const end = performance.now();
-  console.log(`AI Choice: ${bestAction.description} | Time: ${(end - start).toFixed(2)}ms | Eval: ${bestValue}`);
-  
-  return bestAction;
+
+  evaluated.sort((a, b) => b.score - a.score);
+
+  const pickRange = Math.min(config.topPickRandomness, evaluated.length);
+  const chosenIdx = pickRange > 1 ? Math.floor(Math.random() * pickRange) : 0;
+
+  return {
+    ...evaluated[chosenIdx].action,
+    score: evaluated[chosenIdx].score,
+  };
 };
