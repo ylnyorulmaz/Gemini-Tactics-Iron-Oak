@@ -1,5 +1,4 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
 import {
   AIDifficulty,
   ActionType,
@@ -117,10 +116,75 @@ const createFreshMatch = () => {
   return { tiles, units };
 };
 
-export const useGameStore = create<GameStoreState>()(
-  persist(
-    (set, get) => {
-      const pushHistory = (record: Omit<MoveRecord, 'id' | 'timestamp'>) => {
+const STORAGE_KEY = 'iron-and-oak-save-v1';
+
+interface PersistedPayload {
+  hasSavedMatch: boolean;
+  units: Unit[];
+  tiles: Tile[][];
+  currentTurn: Player;
+  turnCount: number;
+  difficulty: AIDifficulty;
+  history: MoveRecord[];
+  matchDamageDealt: number;
+  stats: PlayerStats;
+  audio: AudioSettings;
+}
+
+const loadSavedPayload = (): Partial<PersistedPayload> | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    // Support both legacy zustand persist wrapper ({ state: {...} }) and flat format
+    const data: Partial<PersistedPayload> = parsed?.state ?? parsed;
+    if (data?.audio) {
+      soundEngine.configure(data.audio.muted, data.audio.volume);
+    }
+    if (Array.isArray(data?.units)) {
+      data.units = data.units.map((u) => ({
+        ...u,
+        abilityCooldown: u.abilityCooldown ?? 0,
+        fortifiedTurns: u.fortifiedTurns ?? 0,
+      }));
+    }
+    return data;
+  } catch {
+    return null;
+  }
+};
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+export const useGameStore = create<GameStoreState>()((set, get) => {
+  const scheduleSave = () => {
+    if (typeof window === 'undefined') return;
+    if (saveTimer !== null) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      try {
+        const s = get();
+        const payload: PersistedPayload = {
+          hasSavedMatch: s.hasSavedMatch,
+          units: s.units,
+          tiles: s.tiles,
+          currentTurn: s.currentTurn,
+          turnCount: s.turnCount,
+          difficulty: s.difficulty,
+          history: s.history.slice(0, 60),
+          matchDamageDealt: s.matchDamageDealt,
+          stats: s.stats,
+          audio: s.audio,
+        };
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      } catch {
+        // Ignore quota / privacy mode errors cleanly
+      }
+    }, 450);
+  };
+
+  const pushHistory = (record: Omit<MoveRecord, 'id' | 'timestamp'>) => {
         set((state) => ({
           history: [
             {
@@ -134,8 +198,7 @@ export const useGameStore = create<GameStoreState>()(
       };
 
       const triggerShake = () => {
-        set({ boardShake: true });
-        setTimeout(() => set({ boardShake: false }), 160);
+        // Impact feedback is handled locally on the hit unit to avoid full-board recomposite
       };
 
       const spawnPopup = (
@@ -250,9 +313,11 @@ export const useGameStore = create<GameStoreState>()(
             },
           });
 
+          scheduleSave();
           return true;
         }
 
+        scheduleSave();
         return false;
       };
 
@@ -896,21 +961,26 @@ export const useGameStore = create<GameStoreState>()(
 
         soundEngine.playTurnChange(true);
         showBanner('SENİN TURUN', Player.HUMAN, runId);
+        scheduleSave();
       };
 
-      const initialMatch = createFreshMatch();
+      const saved = loadSavedPayload();
+      const initialMatch =
+        saved?.tiles && saved?.units && saved.units.length > 0
+          ? { tiles: saved.tiles, units: saved.units }
+          : createFreshMatch();
 
       return {
-        hasSavedMatch: false,
+        hasSavedMatch: Boolean(saved?.hasSavedMatch),
         units: initialMatch.units,
         tiles: initialMatch.tiles,
-        currentTurn: Player.HUMAN,
-        turnCount: 1,
-        difficulty: 'normal',
-        history: [],
-        matchDamageDealt: 0,
-        stats: INITIAL_STATS,
-        audio: INITIAL_AUDIO,
+        currentTurn: saved?.currentTurn ?? Player.HUMAN,
+        turnCount: saved?.turnCount ?? 1,
+        difficulty: saved?.difficulty ?? 'normal',
+        history: Array.isArray(saved?.history) ? saved.history : [],
+        matchDamageDealt: saved?.matchDamageDealt ?? 0,
+        stats: saved?.stats ? { ...INITIAL_STATS, ...saved.stats } : INITIAL_STATS,
+        audio: saved?.audio ? { ...INITIAL_AUDIO, ...saved.audio } : INITIAL_AUDIO,
 
         phase: 'TITLE_MENU',
         selectedUnitId: null,
@@ -928,7 +998,10 @@ export const useGameStore = create<GameStoreState>()(
         undoStack: [],
         sessionId: 1,
 
-        setDifficulty: (difficulty) => set({ difficulty }),
+        setDifficulty: (difficulty) => {
+          set({ difficulty });
+          scheduleSave();
+        },
 
         startNewGame: (requestedDifficulty) => {
           const diff = requestedDifficulty ?? get().difficulty;
@@ -973,6 +1046,7 @@ export const useGameStore = create<GameStoreState>()(
           });
 
           showBanner('SENİN TURUN', Player.HUMAN, nextSession);
+          scheduleSave();
         },
 
         resumeSavedGame: () => {
@@ -1095,6 +1169,7 @@ export const useGameStore = create<GameStoreState>()(
             abilityTargeting: false,
             hoveredTargetId: null,
           });
+          scheduleSave();
         },
 
         moveUnitTo: (unitId, pos) => {
@@ -1150,6 +1225,7 @@ export const useGameStore = create<GameStoreState>()(
             summary: `${UNIT_STATS[unit.type].name} ${formatCoord(fromPos)} → ${formatCoord(pos)} karesine geçti.`,
           });
 
+          scheduleSave();
           return true;
         },
 
@@ -1313,6 +1389,7 @@ export const useGameStore = create<GameStoreState>()(
 
           soundEngine.playTurnChange(false);
           showBanner('DÜŞMAN TURU', Player.AI, runId);
+          scheduleSave();
           void runAITurn(runId);
         },
 
@@ -1322,6 +1399,7 @@ export const useGameStore = create<GameStoreState>()(
           soundEngine.configure(nextMuted, vol);
           set({ audio: { muted: nextMuted, volume: vol } });
           if (!nextMuted) soundEngine.playSelect();
+          scheduleSave();
         },
 
         setVolume: (volume) => {
@@ -1329,37 +1407,12 @@ export const useGameStore = create<GameStoreState>()(
           const muted = clamped <= 0.01;
           soundEngine.configure(muted, clamped);
           set({ audio: { muted, volume: clamped } });
+          scheduleSave();
         },
 
-        resetStats: () => set({ stats: INITIAL_STATS }),
+        resetStats: () => {
+          set({ stats: INITIAL_STATS });
+          scheduleSave();
+        },
       };
-    },
-    {
-      name: 'iron-and-oak-save-v1',
-      partialize: (state) => ({
-        hasSavedMatch: state.hasSavedMatch,
-        units: state.units,
-        tiles: state.tiles,
-        currentTurn: state.currentTurn,
-        turnCount: state.turnCount,
-        difficulty: state.difficulty,
-        history: state.history,
-        matchDamageDealt: state.matchDamageDealt,
-        stats: state.stats,
-        audio: state.audio,
-      }),
-      onRehydrateStorage: () => (state) => {
-        if (state?.audio) {
-          soundEngine.configure(state.audio.muted, state.audio.volume);
-        }
-        if (state?.units) {
-          state.units = state.units.map((u) => ({
-            ...u,
-            abilityCooldown: u.abilityCooldown ?? 0,
-            fortifiedTurns: u.fortifiedTurns ?? 0,
-          }));
-        }
-      },
-    }
-  )
-);
+});

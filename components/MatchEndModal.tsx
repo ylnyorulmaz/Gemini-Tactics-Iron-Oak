@@ -15,7 +15,7 @@ export const MatchEndModal: React.FC = () => {
   const isVictory = summary.winner === Player.HUMAN;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
       <div className="w-full max-w-md bg-[#121824] border border-[#2B374E] rounded-xl p-6 md:p-8 shadow-2xl space-y-6 animate-modal-in">
         <div className="text-center space-y-2">
           <div

@@ -15,14 +15,13 @@ interface UnitComponentProps {
   canDrag: boolean;
   previewDamage?: number | null;
   previewWillFinish?: boolean;
-  onPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
-  onMouseEnter?: () => void;
-  onMouseLeave?: () => void;
-  combatState?: {
-    isAttacking: boolean;
-    isHit: boolean;
-    opponentPos?: Position;
-  };
+  onUnitPointerDown?: (unit: Unit, e: React.PointerEvent<HTMLDivElement>) => void;
+  onUnitMouseEnter?: (unit: Unit) => void;
+  onUnitMouseLeave?: (unitId: string) => void;
+  isAttacking?: boolean;
+  isHit?: boolean;
+  opponentX?: number;
+  opponentY?: number;
 }
 
 const TRIM_BY_TYPE: Record<UnitType, string> = {
@@ -47,10 +46,13 @@ export const UnitComponent: React.FC<UnitComponentProps> = React.memo(
     canDrag,
     previewDamage,
     previewWillFinish = false,
-    onPointerDown,
-    onMouseEnter,
-    onMouseLeave,
-    combatState,
+    onUnitPointerDown,
+    onUnitMouseEnter,
+    onUnitMouseLeave,
+    isAttacking = false,
+    isHit = false,
+    opponentX,
+    opponentY,
   }) => {
     const stats = UNIT_STATS[unit.type];
     const isHuman = unit.owner === Player.HUMAN;
@@ -60,31 +62,32 @@ export const UnitComponent: React.FC<UnitComponentProps> = React.memo(
     const isReadyHuman = isHuman && !isExhausted;
 
     let attackTransform: string | undefined;
-    if (combatState?.isAttacking && combatState.opponentPos) {
-      const dx = Math.sign(combatState.opponentPos.x - unit.position.x);
-      const dy = Math.sign(combatState.opponentPos.y - unit.position.y);
+    if (isAttacking && opponentX !== undefined && opponentY !== undefined) {
+      const dx = Math.sign(opponentX - unit.position.x);
+      const dy = Math.sign(opponentY - unit.position.y);
       if (stats.isRanged) {
         attackTransform = `translate3d(${-dx * 7}px, ${-dy * 7}px, 0) scale(0.95)`;
       } else {
-        const dist = unit.type === UnitType.CAVALRY ? 28 : 20;
-        attackTransform = `translate3d(${dx * dist}px, ${dy * dist}px, 0) scale(1.09)`;
+        const dist = unit.type === UnitType.CAVALRY ? 26 : 18;
+        attackTransform = `translate3d(${dx * dist}px, ${dy * dist}px, 0) scale(1.08)`;
       }
     }
 
+    // Flat crisp tabletop piece styling — ZERO CSS filter: drop-shadow passes!
     const factionBg = isHuman
-      ? 'bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#15358A] shadow-[0_3px_6px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.34)]'
-      : 'bg-gradient-to-b from-[#DC2626] via-[#B91C1C] to-[#7F1414] shadow-[0_3px_6px_rgba(0,0,0,0.6),inset_0_1px_0_rgba(255,255,255,0.26)]';
+      ? 'bg-gradient-to-b from-[#2563EB] to-[#173B99] shadow-sm'
+      : 'bg-gradient-to-b from-[#DC2626] to-[#8A1616] shadow-sm';
 
     const ringState = isFloatingGhost
-      ? 'ring-2 ring-amber-300 shadow-[0_16px_30px_rgba(0,0,0,0.72)]'
+      ? 'ring-2 ring-amber-300 shadow-xl'
       : isDragTarget
-        ? 'ring-2 ring-amber-300 brightness-115'
+        ? 'ring-2 ring-amber-300'
         : isSelected
-          ? 'ring-2 ring-amber-400 shadow-[0_0_14px_rgba(251,191,36,0.45)]'
+          ? 'ring-2 ring-amber-400'
           : isTarget
             ? 'ring-2 ring-rose-400'
             : isFortified
-              ? 'ring-2 ring-cyan-300/90'
+              ? 'ring-2 ring-cyan-300'
               : isActiveAi
                 ? 'ring-2 ring-amber-300'
                 : '';
@@ -96,9 +99,9 @@ export const UnitComponent: React.FC<UnitComponentProps> = React.memo(
       <div
         role="button"
         tabIndex={isFloatingGhost ? -1 : 0}
-        onPointerDown={onPointerDown}
-        onMouseEnter={onMouseEnter}
-        onMouseLeave={onMouseLeave}
+        onPointerDown={onUnitPointerDown ? (e) => onUnitPointerDown(unit, e) : undefined}
+        onMouseEnter={onUnitMouseEnter ? () => onUnitMouseEnter(unit) : undefined}
+        onMouseLeave={onUnitMouseLeave ? () => onUnitMouseLeave(unit.id) : undefined}
         aria-label={`${stats.name} (${isHuman ? 'Oyuncu' : 'Rakip'}), ${formatCoord(unit.position)}, Can ${unit.hp}/${unit.maxHp}`}
         style={attackTransform ? { transform: attackTransform } : undefined}
         className={`
@@ -107,25 +110,23 @@ export const UnitComponent: React.FC<UnitComponentProps> = React.memo(
           select-none touch-none transition-transform duration-150 ease-out
           focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber-400
           ${canDrag ? 'cursor-grab active:cursor-grabbing' : isTarget ? 'cursor-crosshair' : 'cursor-pointer'}
-          ${isDraggingOrigin ? 'opacity-25 scale-95' : isExhausted ? 'opacity-50 saturate-50' : 'opacity-100'}
-          ${combatState?.isHit ? 'animate-hit-shake' : ''}
+          ${isDraggingOrigin ? 'opacity-25 scale-95' : isExhausted ? 'opacity-50' : 'opacity-100'}
+          ${isHit ? 'animate-hit-shake' : ''}
         `}
       >
-        {/* Hit flash overlay */}
-        {combatState?.isHit && (
+        {isHit && (
           <div className="absolute inset-0 rounded-lg bg-white/85 pointer-events-none z-20 animate-hit-flash" />
         )}
 
-        {/* Inline damage preview badge */}
         {previewDamage != null && (
-          <div className="absolute -top-2.5 left-1/2 -translate-x-1/2 z-30 px-1.5 py-0.5 rounded bg-[#0E131B] border border-amber-400 text-[10px] font-mono font-bold text-amber-300 whitespace-nowrap leading-none pointer-events-none shadow-md">
+          <div className="absolute -top-2.5 left-1/2 -translate-x-1/2 z-30 px-1.5 py-0.5 rounded bg-[#0E131B] border border-amber-400 text-[10px] font-mono font-bold text-amber-300 whitespace-nowrap leading-none pointer-events-none">
             {previewWillFinish ? `-${previewDamage} !` : `-${previewDamage}`}
           </div>
         )}
 
         {/* Top row: HP numeric + fortify / panic / ready cue */}
         <div className="w-full flex items-center justify-between text-[9px] md:text-[10px] font-mono font-bold leading-none tabular-nums pointer-events-none">
-          <span className="text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)]">{unit.hp}</span>
+          <span className="text-white">{unit.hp}</span>
           <div className="flex items-center gap-0.5">
             {isFortified && (
               <Shield size={10} className="text-cyan-200 fill-cyan-400/35" aria-label="Mızrak Duvarı aktif" />
@@ -138,10 +139,10 @@ export const UnitComponent: React.FC<UnitComponentProps> = React.memo(
           </div>
         </div>
 
-        {/* Center bold unmistakable unit silhouette + short label */}
-        <div className="text-white my-auto drop-shadow-[0_1px_2px_rgba(0,0,0,0.7)] pointer-events-none flex flex-col items-center justify-center">
+        {/* Center unmistakable unit silhouette + short label */}
+        <div className="text-white my-auto pointer-events-none flex flex-col items-center justify-center">
           <UnitIcon type={unit.type} size={26} className="w-5 h-5 sm:w-6 sm:h-6 md:w-7 md:h-7" />
-          <span className="hidden sm:block text-[9px] font-semibold tracking-tight leading-none text-white/95 mt-0.5 drop-shadow-[0_1px_1px_rgba(0,0,0,0.95)]">
+          <span className="hidden sm:block text-[9px] font-semibold tracking-tight leading-none text-white/95 mt-0.5">
             {stats.shortLabel}
           </span>
         </div>
@@ -150,7 +151,7 @@ export const UnitComponent: React.FC<UnitComponentProps> = React.memo(
         <div className="w-full flex flex-col gap-[2px] pointer-events-none">
           <div className="w-full h-1 md:h-[5px] bg-black/60 rounded-[2px] overflow-hidden">
             <div
-              className={`h-full transition-[width] duration-150 ${
+              className={`h-full ${
                 hpPct > 45 ? 'bg-emerald-400' : hpPct > 25 ? 'bg-amber-400' : 'bg-rose-400'
               }`}
               style={{ width: `${hpPct}%` }}
@@ -158,9 +159,7 @@ export const UnitComponent: React.FC<UnitComponentProps> = React.memo(
           </div>
           <div className="w-full h-[3px] bg-black/55 rounded-[2px] overflow-hidden">
             <div
-              className={`h-full transition-[width] duration-150 ${
-                isPanicking ? 'bg-amber-400' : 'bg-sky-300'
-              }`}
+              className={`h-full ${isPanicking ? 'bg-amber-400' : 'bg-sky-300'}`}
               style={{ width: `${moralePct}%` }}
             />
           </div>
